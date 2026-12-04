@@ -38,14 +38,14 @@ private
 
     // trigger
 
-    tr_value_add     : uint
-    tr_value_threshold : uint
-    tr_value_mask    : uint
+    tr_value_threshold : uint32
+    tr_value_add       : uint32
+    tr_value_mask      : uint32
 
-    triggercomparevalue : uint
+    triggercomparevalue : uint32
 
-    cur_tr_value     : uint
-    prev_tr_value    : uint
+    cur_tr_value     : uint32
+    prev_tr_value    : uint32
 
     smp_cycle_counter : uint16 = 0
 
@@ -75,7 +75,7 @@ public  // configuration
     smp_cycles       : uint16 = 1
     max_samples      : uint32 = 0  // 0 =
     trigger_level    : int32 = 0
-    trigger_mask     : uint32 = 0xFFFFFFFF    
+    trigger_mask     : uint32 = 0xFFFFFFFF
 
     channels         : [SCOPE_MAX_CHANNELS] SScopeChannelData
 
@@ -113,7 +113,7 @@ func OSimpleScope.Init(apartable : OUdoParamTable, abuffer : ^byte, abuffer_size
         ch.varptr = nil
         ch.bytelen = 0
         ++i
-    endwhile    
+    endwhile
 endfunc
 
 func OSimpleScope.Run():
@@ -139,132 +139,137 @@ endfunc
 
 func OSimpleScope.RunIrqTask():
     use *
-    if SCOPE_STATE_WAITTRIG == state  or SCOPE_STATE_PREFILL == state
-        or SCOPE_STATE_POSTFILL == state  or SCOPE_STATE_PERMREC == state
+    if SCOPE_STATE_WAITTRIG <> state  and SCOPE_STATE_PREFILL <> state
+        and SCOPE_STATE_POSTFILL <> state  and SCOPE_STATE_PERMREC <> state
     :
-        // run the sampling
+        return
+    endif
 
-        var n : uint
+    if SCOPE_CMD_STOP == cmd:
+        state = SCOPE_STATE_IDLE  // stop the sampling
+        return
+    endif
 
-        ++smp_cycle_counter
+    // run the sampling
 
-        if SCOPE_CMD_STOP == cmd:
-            // stop the sampling
-            state = SCOPE_STATE_IDLE
+    ++smp_cycle_counter
+    if smp_cycle_counter < smp_cycles:
+        return
+    endif
 
-        elif smp_cycle_counter >= smp_cycles:
-            smp_cycle_counter = 0
+    var n : uint
+    smp_cycle_counter = 0
 
-            // optimized sampling cycle
-            var pch : ^SScopeChannelData = %channels[0]
-            var pch_end : ^SScopeChannelData = pch + channel_count
-            while pch < pch_end:
-              #if FirstBool(NO_UNALIGNED, false)
-                n = 0
-                while n < pch.bytelen:
-                    next_smp_ptr^++ = pch.varptr[n]
-                    ++n
-                endwhile
-              #else
-                if 2 == pch.bytelen:  // most probable case
-                    ^uint16(next_smp_ptr)^ = ^uint16(pch.varptr)^
-                    next_smp_ptr += 2
-                elif 4 == pch.bytelen:
-                    ^uint32(next_smp_ptr)^ = ^uint32(pch.varptr)^
-                    next_smp_ptr += 4
-                elif 8 == pch.bytelen:
-                    ^uint64(next_smp_ptr)^ = ^uint64(pch.varptr)^
-                    next_smp_ptr += 8
-                else:
-                    next_smp_ptr^ = pch.varptr^
-                    next_smp_ptr += 1
-                endif
-              #endif
-                ++pch
-            endwhile
-
-            if next_smp_ptr >= buf_end_ptr:
-                next_smp_ptr = pbuffer
-            endif
-
-            // store the trigger value
-            cur_tr_value = 0
-            var ptv :? = ^uint8(%cur_tr_value)
-            n = 0
-            while n < ptrigch.bytelen:
-                ptv^ = ptrigch.varptr[n]^
-                ++ptv
-                ++n
-            endwhile
-            cur_tr_value = (cur_tr_value & tr_value_mask) + tr_value_add  // prepare value for 32 bit unsigned comparison
-
-            // post sample state handling
-            if SCOPE_STATE_PREFILL == state:  // the sampling starts here
-                ++cur_smp_index
-                if cur_smp_index >= presmp_count:
-                    if SCOPE_CMD_PERMREC == cmd:
-                        state = SCOPE_STATE_PERMREC
-                    else:
-                        state = SCOPE_STATE_WAITTRIG
-                    endif
-                endif
-
-            elif SCOPE_STATE_PERMREC == state:  // waiting for trigger arming
-                if SCOPE_CMD_FORCETRIG == cmd  or SCOPE_CMD_START == cmd:
-                    state = SCOPE_STATE_WAITTRIG
-                endif
-
-            elif SCOPE_STATE_WAITTRIG == state:
-                var triggered : bool = false
-
-                if SCOPE_CMD_FORCETRIG == cmd  or 0 == trigger_slope:
-                    triggered = true
-                else:
-                    // trigger values must be evaluated
-                    if trigger_slope == 1:  // rising edge
-                        if tr_value_threshold <= cur_tr_value  and prev_tr_value < tr_value_threshold:
-                            triggered = true
-                        endif
-                    elif trigger_slope == 2:  // falling edge
-                        if tr_value_threshold >= cur_tr_value  and prev_tr_value > tr_value_threshold:
-                            triggered = true
-                        endif
-                    elif trigger_slope == 3:  // equal to
-                        if cur_tr_value == tr_value_threshold:
-                            triggered = true
-                        endif
-                    elif trigger_slope == 4:  // not equal
-                        if cur_tr_value <> tr_value_threshold:
-                            triggered = true
-                        endif
-                    elif trigger_slope == 5:  // any edge
-                        if (cur_tr_value <= tr_value_threshold  and prev_tr_value > tr_value_threshold)
-                            or (cur_tr_value >= tr_value_threshold  and prev_tr_value < tr_value_threshold)
-                        :
-                            triggered = true
-                        endif
-                    elif trigger_slope == 6:  // change to
-                        if cur_tr_value <> prev_tr_value  and cur_tr_value == tr_value_threshold:
-                            triggered = true
-                        endif
-                    endif
-                endif
-
-                if triggered:
-                    trigger_index = cur_smp_index
-                    state = SCOPE_STATE_POSTFILL
-                endif
-
-            elif SCOPE_STATE_POSTFILL == state:
-                ++cur_smp_index
-                if cur_smp_index >= sample_count:
-                    state = SCOPE_STATE_DATAREADY
-                endif
-            endif
-
-            prev_tr_value = cur_tr_value
+    // optimized sampling cycle
+    var pch : ^SScopeChannelData = %channels[0]
+    var pch_end : ^SScopeChannelData = pch + channel_count
+    while pch < pch_end:
+        #if FirstBool(NO_UNALIGNED, false)
+        n = 0
+        while n < pch.bytelen:
+            next_smp_ptr^++ = pch.varptr[n]
+            ++n
+        endwhile
+        #else
+        if 2 == pch.bytelen:  // most probable case
+            ^uint16(next_smp_ptr)^ = ^uint16(pch.varptr)^
+            next_smp_ptr += 2
+        elif 4 == pch.bytelen:
+            ^uint32(next_smp_ptr)^ = ^uint32(pch.varptr)^
+            next_smp_ptr += 4
+        elif 8 == pch.bytelen:
+            ^uint64(next_smp_ptr)^ = ^uint64(pch.varptr)^
+            next_smp_ptr += 8
+        else:
+            next_smp_ptr^ = pch.varptr^
+            next_smp_ptr += 1
         endif
-    endif    
+        #endif
+        ++pch
+    endwhile
+
+    if next_smp_ptr >= buf_end_ptr:
+        next_smp_ptr = pbuffer
+    endif
+
+    // store the trigger value
+    cur_tr_value = 0
+    var ptv :? = ^uint8(%cur_tr_value)
+    n = 0
+    while n < ptrigch.bytelen:
+        ptv^ = ptrigch.varptr[n]^
+        ++ptv
+        ++n
+    endwhile
+    cur_tr_value = (cur_tr_value & tr_value_mask) + tr_value_add  // prepare value for 32 bit unsigned comparison
+
+    // State handling
+
+    //-----------------------------------------------------------------
+    if SCOPE_STATE_PREFILL == state:  // the sampling starts here
+        ++cur_smp_index
+        if cur_smp_index >= presmp_count:
+            if SCOPE_CMD_PERMREC == cmd:
+                state = SCOPE_STATE_PERMREC
+            else:
+                state = SCOPE_STATE_WAITTRIG
+            endif
+        endif
+    //-----------------------------------------------------------------
+    elif SCOPE_STATE_PERMREC == state:  // waiting for trigger arming
+        if SCOPE_CMD_FORCETRIG == cmd  or SCOPE_CMD_START == cmd:
+            state = SCOPE_STATE_WAITTRIG
+        endif
+    //-----------------------------------------------------------------
+    elif SCOPE_STATE_WAITTRIG == state:
+        var triggered : bool = false
+
+        if SCOPE_CMD_FORCETRIG == cmd  or 0 == trigger_slope:
+            triggered = true
+        else:
+            // trigger values must be evaluated
+            if trigger_slope == 1:  // rising edge
+                if tr_value_threshold <= cur_tr_value  and prev_tr_value < tr_value_threshold:
+                    triggered = true
+                endif
+            elif trigger_slope == 2:  // falling edge
+                if tr_value_threshold >= cur_tr_value  and prev_tr_value > tr_value_threshold:
+                    triggered = true
+                endif
+            elif trigger_slope == 3:  // equal to
+                if cur_tr_value == tr_value_threshold:
+                    triggered = true
+                endif
+            elif trigger_slope == 4:  // not equal
+                if cur_tr_value <> tr_value_threshold:
+                    triggered = true
+                endif
+            elif trigger_slope == 5:  // any edge
+                if (cur_tr_value <= tr_value_threshold  and prev_tr_value > tr_value_threshold)
+                    or (cur_tr_value >= tr_value_threshold  and prev_tr_value < tr_value_threshold)
+                :
+                    triggered = true
+                endif
+            elif trigger_slope == 6:  // change to
+                if cur_tr_value <> prev_tr_value  and cur_tr_value == tr_value_threshold:
+                    triggered = true
+                endif
+            endif
+        endif
+
+        if triggered:
+            trigger_index = cur_smp_index
+            state = SCOPE_STATE_POSTFILL
+        endif
+    //-----------------------------------------------------------------
+    elif SCOPE_STATE_POSTFILL == state:
+        ++cur_smp_index
+        if cur_smp_index >= sample_count:
+            state = SCOPE_STATE_DATAREADY
+        endif
+    endif
+
+    prev_tr_value = cur_tr_value
 endfunc
 
 func OSimpleScope.SetChannelDef(achnum : uint, adef : uint) -> bool:
@@ -294,7 +299,7 @@ func OSimpleScope.SetChannelDef(achnum : uint, adef : uint) -> bool:
         if pdef.flags & PARF_PP <> 0:
             pch.varptr = ^^byte(pch.varptr)^  // resolve double pointer
         endif
-        return true        
+        return true
     else:
         pch.datadef = 0  // clear this channel
         pch.varptr = nil
@@ -370,7 +375,7 @@ func OSimpleScope.PrepareSampling():
     endif
 
     tr_value_threshold = uint32(trigger_level & tr_value_mask) + tr_value_add
-    prev_tr_value = 0    
+    prev_tr_value = 0
 endfunc
 
 
@@ -406,7 +411,7 @@ func OSimpleScope.pfn_ScopeCmd(rq : ref SUdoRequest, pdef : ^SUdoParamDef, varpt
     return true
 endfunc
 
-func OSimpleScope.pfn_ScopeData(rq : ref SUdoRequest, pdef : ^SUdoParamDef, varptr : pointer) -> bool:    
+func OSimpleScope.pfn_ScopeData(rq : ref SUdoRequest, pdef : ^SUdoParamDef, varptr : pointer) -> bool:
     use udo, .
     if rq.iswrite:
         return rq.Error(UDOERR_READ_ONLY)
