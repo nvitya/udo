@@ -1,5 +1,5 @@
 {
-  "packages: [
+  "packages": [
     {"name": "udo", "path": "dq/udo"}
   ]
 }
